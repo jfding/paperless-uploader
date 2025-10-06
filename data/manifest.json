@@ -1,0 +1,13 @@
+  {
+    "model": "documents.tag",
+    "pk": {id},
+    "fields": {
+      "owner": 3,
+      "name": "{name}",
+      "match": "{name}",
+      "matching_algorithm": 3,
+      "is_insensitive": true,
+      "color": "{color}",
+      "is_inbox_tag": false
+    }
+  },
