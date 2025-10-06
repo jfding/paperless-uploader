@@ -2,7 +2,54 @@ import requests
 import os
 import argparse
 import sys
+import time
+import json
 from typing import Optional, List, Dict, Any, Tuple, Union
+
+
+def load_storage_paths(json_file: str = "./data/paths.json") -> Dict[str, int]:
+    """
+    Load storage path mappings from JSON file.
+    
+    Args:
+        json_file: Path to the JSON file containing path mappings
+        
+    Returns:
+        Dictionary mapping directory paths to storage path IDs
+    """
+    try:
+        with open(json_file, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        print(f"Warning: Storage paths file {json_file} not found. No storage paths will be assigned.")
+        return {}
+    except Exception as e:
+        print(f"Warning: Error loading storage paths file {json_file}: {e}. No storage paths will be assigned.")
+        return {}
+
+
+def get_storage_path_for_file(file_path: str, storage_paths: Dict[str, int]) -> Optional[int]:
+    """
+    Get storage path ID for a file based on its directory path.
+    
+    Args:
+        file_path: Full path to the file
+        storage_paths: Dictionary mapping directory paths to storage path IDs
+        
+    Returns:
+        Storage path ID if found, None otherwise
+    """
+    # Get the directory path relative to 'raw/'
+    dir_path = os.path.dirname(file_path)
+    
+    # Strip 'raw/' prefix if present
+    if dir_path.startswith('raw/'):
+        dir_path = dir_path[4:]  # Remove 'raw/' prefix
+    elif dir_path == 'raw':
+        dir_path = ''  # Root of raw directory
+    
+    # Look up the storage path
+    return storage_paths.get(dir_path)
 
 
 def upload_document(
@@ -81,6 +128,7 @@ def upload_document(
             for field in custom_fields:
                 data.append(('custom_fields', field))
 
+        print(f"uploading with: title={title}, path={storage_path}")
         # Make the POST request with authentication headers
         response = requests.post(endpoint, files=files, data=data, headers=headers)
 
@@ -94,40 +142,93 @@ def upload_document(
 def main():
     """Main function to demonstrate usage."""
     parser = argparse.ArgumentParser(description="Upload documents to Paperless")
-    parser.add_argument("file", help="Path to the file to upload")
     parser.add_argument("--api-url", required=True, help="Base URL of the Paperless API")
     parser.add_argument("--username", help="Username for basic authentication")
     parser.add_argument("--password", help="Password for basic authentication")
-    parser.add_argument("--title", help="Title for the document")
-    parser.add_argument("--created", help="Creation date/time (e.g. '2016-04-19')")
-    parser.add_argument("--correspondent", type=int, help="Correspondent ID")
-    parser.add_argument("--document-type", type=int, help="Document type ID")
-    parser.add_argument("--storage-path", type=int, help="Storage path ID")
-    parser.add_argument("--tags", type=int, nargs="*", help="Tag IDs")
-    parser.add_argument("--archive-serial-number", type=int, help="Archive serial number")
-    parser.add_argument("--custom-fields", type=int, nargs="*", help="Custom field IDs")
+    parser.add_argument("--directory", default="raw", help="Directory to scan for .doc files (default: raw)")
+    parser.add_argument("--resume", action="store_true", help="Resume from the last uploaded file")
+    parser.add_argument("--onestep", action="store_true", help="Upload one file, record progress, and quit")
 
     args = parser.parse_args()
 
-    try:
-        result = upload_document(
-            api_url=args.api_url,
-            file_path=args.file,
-            username=args.username,
-            password=args.password,
-            title=args.title,
-            created=args.created,
-            correspondent=args.correspondent,
-            document_type=args.document_type,
-            storage_path=args.storage_path,
-            tags=args.tags,
-            archive_serial_number=args.archive_serial_number,
-            custom_fields=args.custom_fields
-        )
-        print(f"Upload successful! Task UUID: {result}")
-    except Exception as e:
-        print(f"Upload failed: {e}", file=sys.stderr)
-        sys.exit(1)
+    # Load storage path mappings
+    storage_paths = load_storage_paths()
+
+    # Import glob to find .doc files
+    import glob
+
+    # Find all .doc files in the specified directory and subdirectories
+    doc_files = glob.glob(f"{args.directory}/**/*.doc", recursive=True)
+
+    if not doc_files:
+        print(f"No .doc files found in {args.directory} directory")
+        return
+
+    print(f"Found {len(doc_files)} .doc files to upload")
+
+    # Sort files for consistent ordering
+    doc_files.sort()
+
+    # If resume flag is set, read the progress file to find the last uploaded file
+    start_index = 0
+    progress_file = "upload_progress.txt"
+    if (args.resume or args.onestep) and os.path.exists(progress_file):
+        try:
+            with open(progress_file, 'r') as f:
+                last_uploaded = f.read().strip()
+                if last_uploaded in doc_files:
+                    start_index = doc_files.index(last_uploaded) + 1
+                    print(f"Resuming from file {start_index + 1} of {len(doc_files)}")
+                else:
+                    print("Progress file found but last uploaded file not in current file list. Starting from beginning.")
+        except Exception as e:
+            print(f"Error reading progress file: {e}. Starting from beginning.")
+
+    # Upload each .doc file
+    end_index = len(doc_files)
+    if args.onestep:
+        end_index = min(start_index + 1, len(doc_files))
+        print("One-step mode: uploading one file only")
+    
+    for i in range(start_index, end_index):
+        file_path = doc_files[i]
+        try:
+            print(f"Uploading {i + 1} of {len(doc_files)}: {file_path}...")
+            # Get storage path for this file
+            storage_path_id = get_storage_path_for_file(file_path, storage_paths)
+            
+            result = upload_document(
+                api_url=args.api_url,
+                file_path=file_path,
+                username=args.username,
+                password=args.password,
+                title=os.path.splitext(os.path.basename(file_path))[0],
+                storage_path=storage_path_id
+            )
+
+            # Record progress after successful upload
+            with open(progress_file, 'w') as f:
+                f.write(file_path)
+
+            print(f"Successful! Task UUID: {result}")
+            
+            # Sleep for 1 second between uploads (except for the last file)
+            if i < end_index - 1:
+                time.sleep(1)
+        except Exception as e:
+            print(f"Upload failed for {file_path}: {e}", file=sys.stderr)
+            # Continue with next file instead of stopping
+            continue
+
+    # If all files are uploaded successfully, remove the progress file
+    if not args.onestep and end_index >= len(doc_files):
+        try:
+            os.remove(progress_file)
+            print("All files uploaded successfully. Progress file removed.")
+        except:
+            pass
+    elif args.onestep:
+        print("One-step upload completed. Progress saved.")
 
 
 if __name__ == "__main__":
