@@ -1,0 +1,9 @@
+Authorization
+The REST api provides four different forms of authentication.
+
+Basic authentication
+
+Authorize by providing a HTTP header in the form
+
+Authorization: Basic <credentials>
+where credentials is a base64-encoded string of <username>:<password>
