@@ -2,7 +2,6 @@ import requests
 import os
 import argparse
 import sys
-import time
 import json
 from typing import Optional, List, Dict, Any, Tuple, Union
 
@@ -28,6 +27,50 @@ def load_storage_paths(json_file: str = "./data/paths.json") -> Dict[str, int]:
         return {}
 
 
+def load_tagging_results(json_file: str = "./data/tagging_results.json") -> Dict[str, List[str]]:
+    """
+    Load tagging results from JSON file.
+    
+    Args:
+        json_file: Path to the JSON file containing tagging results
+        
+    Returns:
+        Dictionary mapping file paths to lists of tags
+    """
+    try:
+        with open(json_file, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+            # Convert the results list to a dictionary for easier lookup
+            return {result['file']: result['tags'] for result in data.get('results', [])}
+    except FileNotFoundError:
+        print(f"Warning: Tagging results file {json_file} not found. No tags will be assigned.")
+        return {}
+    except Exception as e:
+        print(f"Warning: Error loading tagging results file {json_file}: {e}. No tags will be assigned.")
+        return {}
+
+
+def load_all_tags_dict(json_file: str = "./data/all-tags-dict.json") -> Dict[str, int]:
+    """
+    Load all tags dictionary from JSON file.
+    
+    Args:
+        json_file: Path to the JSON file containing tag name to ID mappings
+        
+    Returns:
+        Dictionary mapping tag names to tag IDs
+    """
+    try:
+        with open(json_file, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        print(f"Warning: All tags dictionary file {json_file} not found. No tags will be assigned.")
+        return {}
+    except Exception as e:
+        print(f"Warning: Error loading all tags dictionary file {json_file}: {e}. No tags will be assigned.")
+        return {}
+
+
 def get_storage_path_for_file(file_path: str, storage_paths: Dict[str, int]) -> Optional[int]:
     """
     Get storage path ID for a file based on its directory path.
@@ -50,6 +93,37 @@ def get_storage_path_for_file(file_path: str, storage_paths: Dict[str, int]) -> 
     
     # Look up the storage path
     return storage_paths.get(dir_path)
+
+
+def get_tags_for_file(file_path: str, tagging_results: Dict[str, List[str]], all_tags_dict: Dict[str, int]) -> List[int]:
+    """
+    Get tag IDs for a file based on its path.
+    
+    Args:
+        file_path: Full path to the file
+        tagging_results: Dictionary mapping file paths to lists of tag names
+        all_tags_dict: Dictionary mapping tag names to tag IDs
+        
+    Returns:
+        List of tag IDs for the file
+    """
+    # Strip 'raw/' prefix if present for lookup
+    lookup_path = file_path
+    if file_path.startswith('raw/'):
+        lookup_path = file_path[4:]  # Remove 'raw/' prefix
+    
+    # Get tags for this file
+    tag_names = tagging_results.get(lookup_path, [])
+    
+    # Convert tag names to IDs
+    tag_ids = []
+    for tag_name in tag_names:
+        if tag_name in all_tags_dict:
+            tag_ids.append(all_tags_dict[tag_name])
+        else:
+            print(f"Warning: Tag '{tag_name}' not found in all-tags-dict.json")
+    
+    return tag_ids
 
 
 def upload_document(
@@ -128,7 +202,7 @@ def upload_document(
             for field in custom_fields:
                 data.append(('custom_fields', field))
 
-        print(f"uploading with: title={title}, path={storage_path}")
+        print(f"uploading with: title={title}, path={storage_path}, tags={tags}")
         # Make the POST request with authentication headers
         response = requests.post(endpoint, files=files, data=data, headers=headers)
 
@@ -153,6 +227,10 @@ def main():
 
     # Load storage path mappings
     storage_paths = load_storage_paths()
+    
+    # Load tagging data
+    tagging_results = load_tagging_results()
+    all_tags_dict = load_all_tags_dict()
 
     # Import glob to find .doc files
     import glob
@@ -197,13 +275,17 @@ def main():
             # Get storage path for this file
             storage_path_id = get_storage_path_for_file(file_path, storage_paths)
             
+            # Get tags for this file
+            tag_ids = get_tags_for_file(file_path, tagging_results, all_tags_dict)
+            
             result = upload_document(
                 api_url=args.api_url,
                 file_path=file_path,
                 username=args.username,
                 password=args.password,
                 title=os.path.splitext(os.path.basename(file_path))[0],
-                storage_path=storage_path_id
+                storage_path=storage_path_id,
+                tags=tag_ids if tag_ids else None
             )
 
             # Record progress after successful upload
@@ -211,10 +293,6 @@ def main():
                 f.write(file_path)
 
             print(f"Successful! Task UUID: {result}")
-            
-            # Sleep for 1 second between uploads (except for the last file)
-            if i < end_index - 1:
-                time.sleep(1)
         except Exception as e:
             print(f"Upload failed for {file_path}: {e}", file=sys.stderr)
             # Continue with next file instead of stopping
